@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Machine power monitor</title>
+<meta name="claude:search" content="A machine power monitoring dashboard with a tree of nodes, clamp sensors and machines on the left and colour-coded dials of current and voltage per phase L1, L2 and L3 on the right. It connects live to an MQTT gateway over a secure WebSocket, or reads JSON reading files dropped in, and shows each machine as running, abnormal, connection error or off. Similar to an energy monitor or SCADA status screen.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700;900&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a client demo that should feel like a finished product
+   IDEA a control-room panel: indicator lamps that glow when current flows through the cable
+   PICTURE deep blue header with the machine-to-screen path and live current running along it; glowing lamp board with sparklines
+   COLOUR deep Geeplex navy header, white ground, Geeplex blue for on, grey for off, rust for the clamp and faults
+   TYPE Red Hat Display 900/700 + Red Hat Text
+   LAYOUT laptop: navy header (title + live counts, then path), 3-column board, readings with dial beside table; phone: stacked in the same order */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1320);--panel:light-dark(#f2f6fb,#131f30);--line:light-dark(#d9e3f0,#26364c);--ink:light-dark(#152132,#e6edf6);--mute:light-dark(#5d6b7c,#9fb0c4);--blue:light-dark(#3f6ea8,#7aa6da);--blue2:light-dark(#5f8ec8,#9dc0ea);--onbg:light-dark(#eaf2fc,#16304f);--off:light-dark(#9aa6b4,#5a6878);--offbg:light-dark(#eef1f4,#1b2533);--rust:light-dark(#933e2a,#e08a72);--rustbg:light-dark(#f8e6e1,#3d2420);--navy:#102644;--ok:light-dark(#2e9a5b,#5fc98a);--warn:light-dark(#d9822b,#f0a85a);--err:light-dark(#c8382c,#f07a6c);--navy2:#24497a;--glow:#8ec0ff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip;margin:0}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0;font-weight:700}
+h2{font-size:clamp(24px,2.6vw,30px)}h3{font-size:21px}
+.band{padding-block:clamp(26px,3.5vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+.hero{background:radial-gradient(120% 140% at 85% 0%,var(--navy2) 0%,var(--navy) 55%,#0a1a31 100%);color:#fff;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + clamp(22px,3vw,36px));padding-bottom:0}
+.htop{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.logochip{background:#fff;border-radius:12px;padding:8px 14px;display:inline-flex}
+.logo{height:34px;width:auto;display:block}
+h1{font-size:clamp(38px,5.2vw,64px);font-weight:900;margin-top:0;max-width:16ch}
+.hero .lede{color:#e3ecf8;margin:0;font-size:20px!important;line-height:1.5;max-width:52ch;font-size:18px}
+.live{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.live .lg{display:flex;align-items:center;gap:6px}.live .lg .dot{margin-left:0}
+.live .cnt.ok{color:#6fd39a}.live .cnt.warn{color:#f4ad62}.live .cnt.err{color:#f58a7d}.live .cnt{color:#cfd8e3}
+@media(max-width:700px){.live{grid-template-columns:repeat(2,minmax(0,1fr))}.live>div:first-child{grid-column:1/-1}}
+.live div{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:12px 14px;color:#c9d9ee;font-size:14px}
+.live b{display:block;font:900 38px/1 "Red Hat Display",sans-serif;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap;margin-bottom:4px}
+.live .lon b{color:var(--glow)}
+.hgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:28px}
+.flow{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:34px;padding:0 0 30px}
+.flow::before{content:"";position:absolute;left:12%;right:12%;top:44px;height:4px;border-radius:2px;background:repeating-linear-gradient(90deg,var(--glow) 0 10px,transparent 10px 22px);background-size:22px 4px;animation:flow 0.9s linear infinite;opacity:.8}
+@keyframes flow{to{background-position:22px 0}}
+.step{text-align:center;position:relative;padding:0 8px}
+.ic{width:88px;height:88px;border-radius:22px;margin:0 auto;background:#16345c;border:1px solid rgba(255,255,255,.18);display:grid;place-items:center;position:relative;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.ic svg{width:58px;height:58px}
+.step b{display:block;font-family:"Red Hat Display",sans-serif;font-size:18px;margin-top:12px;color:#fff}
+.step span{color:#a9bfdc;font-size:14px;display:block;max-width:22ch;margin:3px auto 0}
+.boardhead{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+.sub{color:var(--mute);font-size:15px;margin:6px 0 0}
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px}
+.m{display:block;width:100%;text-align:left;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:18px;padding:18px;cursor:pointer;transition:border-color .2s,transform .2s;position:relative;overflow:hidden}
+.m:hover{transform:translateY(-2px);border-color:var(--blue2)}.m:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.m.on{background:linear-gradient(160deg,var(--onbg),var(--bg) 85%);border-color:color-mix(in srgb,var(--blue2) 60%,transparent)}
+.m.sel{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.mh{display:flex;align-items:center;gap:14px}
+.lamp{width:40px;height:40px;border-radius:50%;flex:none;background:radial-gradient(circle at 35% 30%,#fff 0 6%,var(--offbg) 7%);border:3px solid var(--off)}
+.on .lamp{background:radial-gradient(circle at 35% 30%,#fff 0 8%,#7fb2ef 22%,var(--blue) 70%);border-color:var(--blue);animation:glow 2.2s ease-in-out infinite}
+@keyframes glow{0%,100%{box-shadow:0 0 0 5px color-mix(in srgb,var(--blue) 16%,transparent),0 0 14px color-mix(in srgb,var(--blue) 45%,transparent)}50%{box-shadow:0 0 0 9px color-mix(in srgb,var(--blue) 10%,transparent),0 0 26px color-mix(in srgb,var(--blue) 60%,transparent)}}
+.mh b{font-family:"Red Hat Display",sans-serif;font-size:19px;display:block;line-height:1.2}
+.mh small{color:var(--mute);font-size:14px}
+.st{margin-left:auto;font:900 13px "Red Hat Text",sans-serif;padding:4px 10px;border-radius:99px;background:var(--offbg);color:var(--mute)}
+.on .st{background:var(--blue);color:#fff}
+.row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:16px}
+.amp strong{display:block;font:900 36px/1 "Red Hat Display",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.amp span{color:var(--mute);font-size:14px}
+.spark{width:46%;height:44px;flex:none}
+.meter{position:relative;height:8px;border-radius:4px;background:var(--offbg);margin-top:14px}
+.meter i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:linear-gradient(90deg,var(--blue2),var(--blue));transition:width .5s}
+.meter u{position:absolute;top:-5px;bottom:-5px;width:3px;border-radius:2px;background:var(--rust)}
+.hint{font-size:13px;color:var(--mute);margin-top:8px;display:flex;justify-content:space-between;gap:8px}
+.tag{font-size:12px;font-weight:700;color:var(--rust);background:var(--rustbg);border-radius:99px;padding:1px 9px;white-space:nowrap}
+.readings{margin-top:22px;background:var(--panel);border-radius:20px;padding:22px;display:grid;grid-template-columns:260px minmax(0,1fr);gap:24px;align-items:start}
+.dialbox{background:var(--bg);border-radius:16px;padding:16px;text-align:center}
+.dialbox svg{width:100%;height:auto;display:block}
+.dialbox .st2{font:900 22px "Red Hat Display",sans-serif;margin-top:2px}
+.dialbox p{margin:2px 0 0;color:var(--mute);font-size:14px}
+.rh{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start}
+.rh p{margin:6px 0 0;color:var(--mute);font-size:14px}
+.big{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}
+.big div{background:var(--bg);border-radius:12px;padding:12px 14px;font-size:14px;color:var(--mute)}
+.big b{display:block;font:900 26px "Red Hat Display",sans-serif;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto;margin-top:14px;border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--bg)}
+th,td{padding:10px 12px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap;font-variant-numeric:tabular-nums}
+th{font-weight:700;color:var(--mute);font-size:13px}
+th:first-child,td:first-child{text-align:left;font-weight:700}
+tr.tot td{font-weight:700;border-bottom:0;background:var(--onbg)}
+.lost{color:var(--rust);font-weight:700}
+.ex{font-size:13px;color:var(--mute);margin-top:12px}
+.demo{min-height:42px;padding:0 16px;border-radius:10px;border:1px solid var(--blue2);background:var(--bg);color:var(--blue);font:700 15px "Red Hat Text",sans-serif;cursor:pointer}
+.demo:hover{background:var(--onbg)}
+.addband{background:var(--panel)}
+.livebox{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px;margin-top:18px;background:var(--bg);border-radius:20px;padding:22px;border:1px solid var(--line)}
+.mqform{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-content:start}
+.mqform label{display:grid;gap:3px;font-size:13px;font-weight:700;color:var(--mute)}
+.mqform label:first-child{grid-column:1/-1}
+.mqform input{font:16px "Red Hat Text",sans-serif;height:42px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.mqform input:focus{outline:2px solid var(--blue2);border-color:var(--blue)}
+.mqform button{grid-column:1/-1;height:46px;border:0;border-radius:10px;background:var(--blue);color:#fff;font:700 16px "Red Hat Text",sans-serif;cursor:pointer}
+.mqform button.on{background:var(--bg);color:var(--blue);border:1px solid var(--blue2)}
+.mqstat{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:15px;font-weight:500}
+.mqstat .dot{margin-left:0}
+.mqstat.err{color:var(--err)}
+@media(max-width:900px){.livebox{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.mqform{grid-template-columns:minmax(0,1fr)}}
+.addgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;margin-top:18px;align-items:stretch}
+.drop{border:2px dashed var(--blue2);border-radius:20px;padding:30px 22px;text-align:center;background:var(--bg);transition:background .2s;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.drop.over{background:var(--onbg)}
+.drop svg{width:64px;height:64px}
+.drop b{display:block;font-family:"Red Hat Display",sans-serif;font-size:20px;margin-top:10px}
+.drop p{color:var(--mute);font-size:14px;margin:6px 0 16px;max-width:42ch}
+.pick{display:inline-flex;align-items:center;min-height:46px;padding:0 22px;border-radius:10px;background:var(--blue);color:#fff;font-weight:700;cursor:pointer;position:relative}
+.pick:focus-within{outline:3px solid var(--blue2);outline-offset:2px}
+.pick input{position:absolute;width:1px;height:1px;opacity:0}
+.msg{margin-top:12px;font-size:15px;padding:10px 14px;border-radius:10px}
+.msg.ok{background:var(--onbg)}.msg.bad{background:var(--rustbg);color:var(--rust)}
+.path{background:var(--bg);border-radius:20px;padding:22px}
+.ps{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;align-items:start;padding:12px 0;border-bottom:1px solid var(--line)}
+.ps:last-child{border-bottom:0}
+.ps i{width:44px;height:44px;border-radius:12px;background:var(--onbg);color:var(--blue);display:grid;place-items:center;font:900 18px "Red Hat Display",sans-serif;font-style:normal}
+.ps.now i{background:var(--blue);color:#fff}
+.ps b{font-family:"Red Hat Display",sans-serif;font-size:17px;display:block}
+.ps span{color:var(--mute);font-size:15px}
+.read{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:20px}
+.read div{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;align-items:start}
+.read svg{width:52px;height:52px}
+.read b{display:block;font-family:"Red Hat Display",sans-serif;font-size:19px;margin-bottom:2px}
+.note{font-size:13px;color:var(--mute);margin-top:18px}
+
+[hidden]{display:none!important}
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:min(100svh,820px);background:var(--bg)}
+.side{background:linear-gradient(180deg,#0f2440,#16345c);color:#fff;padding:22px 18px 28px;padding-left:max(18px,env(safe-area-inset-left,0px))}
+.brand{display:flex;flex-direction:column;gap:10px;padding-bottom:18px;border-bottom:1px solid rgba(255,255,255,.14)}
+.brand .logochip{align-self:flex-start;padding:6px 12px}
+.brand .logo{height:28px}
+.brand h2{color:#fff;font-size:24px}
+.brand h2 em{font-style:normal;color:var(--glow)}
+.brand small{color:#a9bfdc;font-size:13px}
+.tree,.tree ul{list-style:none;margin:0;padding:0}
+.tree{margin-top:16px}
+.tree ul{margin-left:6px}
+.tree li{position:relative;padding-left:16px}
+.tree li::before{content:"";position:absolute;left:0;top:0;bottom:0;border-left:1.5px solid rgba(142,192,255,.35)}
+.tree li:last-child::before{bottom:auto;height:19px}
+.tree li::after{content:"";position:absolute;left:0;top:19px;width:11px;border-top:1.5px solid rgba(142,192,255,.35)}
+.tree>li.root{padding-left:0}.tree>li.root::before,.tree>li.root::after{display:none}
+.tw{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;white-space:nowrap;width:100%;min-height:38px;padding:4px 8px;border-radius:9px;color:#dbe7f6;font-size:14px;cursor:pointer}
+.tw:hover,.tw.cur{background:rgba(255,255,255,.1)}
+.tw:focus-visible{outline:2px solid var(--glow)}
+.tw svg{width:18px;height:18px;flex:none}
+.tw b{font-family:"Red Hat Display",sans-serif;color:#fff;font-size:15px}
+.tw.leaf{cursor:default}.tw.leaf:hover{background:none}
+.tw .k{font-size:11px;color:#8ea7c8;margin-left:auto;white-space:nowrap}
+.tw .chev{width:8px;height:8px;border-right:2px solid #a9bfdc;border-bottom:2px solid #a9bfdc;transform:rotate(-45deg);flex:none;transition:transform .2s;margin-right:2px}
+li.open>.tw .chev{transform:rotate(45deg)}
+.tree li:not(.open)>ul{display:none}
+.tw .dot{margin-left:6px}
+.tw.ph{min-height:28px;font-size:13px}
+.pl{font:700 11px "Red Hat Text",sans-serif;color:#0f2440;background:#8ec0ff;border-radius:5px;padding:1px 6px}
+.dot{width:10px;height:10px;border-radius:50%;flex:none;margin-left:auto}
+.s-OK{background:var(--ok)}.s-WARN{background:var(--warn)}.s-ERR{background:var(--err)}.s-OFF{background:var(--off)}
+.legend2{margin-top:20px;padding-top:16px;border-top:1px solid rgba(255,255,255,.14);display:grid;gap:7px;font-size:13px;color:#c9d9ee}
+.legend2 span{display:flex;align-items:center;gap:8px}.legend2 .dot{margin-left:0}
+.mainp{padding:18px max(4vw,16px,env(safe-area-inset-right,0px)) 30px max(3vw,16px)}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.topbar h3{font-size:22px}
+.topbar p{margin:2px 0 0;color:var(--mute);font-size:14px}
+.login{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.login label{display:grid;gap:2px;font-size:12px;color:var(--mute);font-weight:700}
+.login input{font:16px "Red Hat Text",sans-serif;height:40px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:200px}
+.login input:focus{outline:2px solid var(--blue2);border-color:var(--blue)}
+.login button,.who button{height:40px;padding:0 16px;border-radius:8px;border:0;background:var(--blue);color:#fff;font:700 15px "Red Hat Text",sans-serif;cursor:pointer}
+.who{display:flex;align-items:center;gap:12px;font-size:15px}
+.who i{width:36px;height:36px;border-radius:50%;background:var(--blue);color:#fff;display:grid;place-items:center;font:700 16px "Red Hat Display",sans-serif;font-style:normal}
+.who button{background:var(--bg);color:var(--blue);border:1px solid var(--blue2)}
+.lerr{color:var(--err);font-size:13px;width:100%}
+.lnote{font-size:12px;color:var(--mute);width:100%;text-align:right}
+.meters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
+.mt{all:unset;box-sizing:border-box;cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px 16px 16px;display:grid;grid-template-columns:minmax(0,1fr);text-align:center;transition:border-color .2s}
+.mt:hover{border-color:var(--blue2)}.mt:focus-visible{outline:3px solid var(--blue)}
+.mt.cur{box-shadow:0 0 0 2px var(--blue)}
+.mt .mth{display:flex;justify-content:space-between;align-items:baseline;gap:8px;text-align:left}
+.mt .mth b{font:700 18px "Red Hat Display",sans-serif}
+.mt .mth small{color:var(--mute);font-size:13px}
+.mt svg{width:100%;max-width:210px;height:auto;margin:6px auto 0;display:block}
+.mt .chip{justify-self:center;font:700 13px "Red Hat Text",sans-serif;padding:4px 12px;border-radius:99px;color:#fff}
+.mt .why{font-size:13px;color:var(--mute);margin-top:6px;min-height:1.5em}
+.phs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:6px 0 10px;font-size:12px;color:var(--mute)}
+.phs span{background:var(--bg);border-radius:8px;padding:5px 4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.phs b{display:block;color:var(--ink);font-size:12px}
+.phs .lostp{color:var(--err)}
+.phs .unusedp{opacity:.6}
+.mt .chip{margin-top:4px}
+.c-OK{background:var(--ok)}.c-WARN{background:var(--warn)}.c-ERR{background:var(--err)}.c-OFF{background:var(--off)}
+.tag.nosig{color:var(--err);background:color-mix(in srgb,var(--err) 14%,transparent)}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr)}.side{padding:18px max(16px,env(safe-area-inset-left,0px))}.login input{width:min(100%,220px)}}
+@media(max-width:600px){.meters{grid-template-columns:minmax(0,1fr)}.login{width:100%}.login label{flex:1 1 140px}.login input{width:100%}.lnote{text-align:left}}
+@media(max-width:960px){.hgrid{grid-template-columns:minmax(0,1fr)}.live{align-self:start}}
+@media(max-width:900px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}.addgrid{grid-template-columns:minmax(0,1fr)}.readings{grid-template-columns:minmax(0,1fr)}.dialbox{max-width:320px;width:100%;margin:0 auto}}
+@media(max-width:600px){.board,.read{grid-template-columns:minmax(0,1fr)}.big{grid-template-columns:repeat(2,minmax(0,1fr))}.flow{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:26px}.flow::before{display:none}table{font-size:13px}th,td{padding:8px 6px}.live b{font-size:30px}.readings{padding:14px}}
+@media(prefers-reduced-motion:reduce){.flow::before,.on .lamp{animation:none}*{transition:none!important}}
+</style>
+
+<div class="app">
+ <aside class="side" aria-label="Nodes and machines">
+  <div class="brand">
+   <span class="logochip"><img class="logo" alt="geePLEX" src="data:image/png;base64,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"></span>
+   <h2>Geeplex Monitor<em>+</em></h2>
+   <small>A Geeplex product</small>
+  </div>
+  <ul class="tree" id="tree"></ul>
+  <div class="legend2">
+   <span><i class="dot s-OK"></i>Running normally</span>
+   <span><i class="dot s-WARN"></i>Abnormal reading</span>
+   <span><i class="dot s-ERR"></i>Connection error</span>
+   <span><i class="dot s-OFF"></i>Machine off</span>
+  </div>
+ </aside>
+ <div class="mainp">
+  <div class="topbar">
+   <div><h3>Machine meters</h3><p>Current on the left of each dial, voltage on the right.</p></div>
+   <div id="acct">
+    <form class="login" id="login" novalidate>
+     <label for="email">Account ID<input id="email" type="email" autocomplete="username" placeholder="name@company.com"></label>
+     <label for="pw">Password<input id="pw" type="password" autocomplete="current-password" placeholder="Password"></label>
+     <button type="submit">Log in</button>
+     <span class="lerr" id="lerr" aria-live="polite"></span>
+     <span class="lnote">Demo login: nothing is sent or stored.</span>
+    </form>
+   </div>
+  </div>
+  <div class="meters" id="meters"></div>
+ </div>
+</div>
+
+<header class="band hero">
+ <div class="wrap">
+  <div class="hgrid">
+   <div class="live" aria-live="polite">
+    <div><b id="nAll">0</b>Nodes connected to machines</div>
+    <div><b id="nOk" class="cnt ok">0</b><span class="lg"><i class="dot s-OK"></i>Running</span></div>
+    <div><b id="nWarn" class="cnt warn">0</b><span class="lg"><i class="dot s-WARN"></i>Abnormal</span></div>
+    <div><b id="nErr" class="cnt err">0</b><span class="lg"><i class="dot s-ERR"></i>Connection error</span></div>
+    <div><b id="nOff" class="cnt">0</b><span class="lg"><i class="dot s-OFF"></i>Off</span></div>
+   </div>
+  </div>
+  <div class="flow" aria-label="How the reading travels">
+   <div class="step"><div class="ic"><svg viewBox="0 0 60 60"><rect x="8" y="10" width="44" height="34" rx="5" fill="#2c5a92" stroke="#8ec0ff" stroke-width="2"/><rect x="14" y="16" width="22" height="12" rx="2" fill="#8ec0ff" opacity=".7"/><circle cx="44" cy="20" r="3.5" fill="#8ec0ff"/><rect x="14" y="33" width="32" height="4" rx="2" fill="#8ec0ff" opacity=".4"/><path d="M30 44 V56" stroke="#fff" stroke-width="3"/></svg></div><b>Machine</b><span>Runs as normal on its own power cable</span></div>
+   <div class="step"><div class="ic"><svg viewBox="0 0 60 60"><path d="M2 30 H58" stroke="#fff" stroke-width="4"/><circle cx="30" cy="30" r="13" fill="none" stroke="#d0674d" stroke-width="7"/><rect x="26" y="11" width="8" height="7" rx="2" fill="#d0674d"/></svg></div><b>Clamp sensor</b><span>Wraps the cable and measures the current</span></div>
+   <div class="step"><div class="ic"><svg viewBox="0 0 60 60"><rect x="14" y="10" width="32" height="40" rx="6" fill="#2c5a92" stroke="#8ec0ff" stroke-width="2"/><path d="M22 26 q8 -8 16 0 M25.5 30 q4.5 -4 9 0" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><circle cx="23" cy="42" r="2.5" fill="#8ec0ff"/><circle cx="30" cy="42" r="2.5" fill="#fff"/><circle cx="37" cy="42" r="2.5" fill="#8ec0ff" opacity=".5"/></svg></div><b>Monitoring node</b><span>Takes a reading every 5 seconds and sends it</span></div>
+   <div class="step"><div class="ic"><svg viewBox="0 0 60 60"><rect x="6" y="10" width="48" height="32" rx="4" fill="#2c5a92" stroke="#fff" stroke-width="2"/><circle cx="19" cy="24" r="5" fill="#8ec0ff"/><circle cx="30" cy="24" r="5" fill="#8ec0ff"/><circle cx="41" cy="24" r="5" fill="none" stroke="#8ec0ff" stroke-width="2"/><rect x="14" y="33" width="32" height="3" rx="1.5" fill="#8ec0ff" opacity=".5"/><path d="M24 42 l-3 8 h18 l-3 -8" fill="#8ec0ff" opacity=".5"/></svg></div><b>This screen</b><span>Lights up each machine that is on</span></div>
+  </div>
+ </div>
+</header>
+
+<section class="band">
+ <div class="wrap">
+
+  <div class="readings" id="readings" style="margin-top:0">
+   <div class="dialbox"><svg id="dial" viewBox="0 0 240 150" role="img" aria-label="Current dial"></svg><div class="st2" id="dState"></div><p id="dHint"></p></div>
+   <div>
+    <div class="rh">
+     <div><h3 id="rName"></h3><p id="rSub"></p></div>
+     <span style="display:flex;gap:8px;flex-wrap:wrap"><button class="demo" id="toggle"></button><button class="demo" id="conn"></button></span>
+    </div>
+    <div class="big" id="big"></div>
+    <div class="scroll"><table id="tbl"></table></div>
+    <p class="ex">Voltage is the supply level (about 230 V is normal). Current is how much the machine is drawing. Power is the work being done right now. Power factor shows how much of the supply does useful work, closer to 1 is better. Energy is the total used since the node started counting.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band addband">
+ <div class="wrap">
+  <h2>Add readings from a monitoring node</h2>
+  <div class="livebox">
+   <div>
+    <h3>Connect live to the gateway</h3>
+    <p class="sub" style="margin:6px 0 0">Reads every node straight from the Mosquitto gateway over a secure WebSocket. The simulated machines are replaced by real nodes as soon as the first reading arrives. Your password is never saved.</p>
+    <div id="mqstat" class="mqstat" aria-live="polite"><i class="dot s-OFF"></i>Not connected</div>
+   </div>
+   <form id="mq" class="mqform" novalidate>
+    <label for="mqurl">Gateway address<input id="mqurl" type="text" value="wss://mqtt-gw.local:8884" autocomplete="off" spellcheck="false"></label>
+    <label for="mquser">Username<input id="mquser" type="text" value="dashboard" autocomplete="username"></label>
+    <label for="mqpw">Password<input id="mqpw" type="password" autocomplete="current-password" placeholder="Dashboard password"></label>
+    <button type="submit" id="mqbtn">Connect</button>
+   </form>
+  </div>
+  <div class="addgrid">
+   <div>
+    <div class="drop" id="drop">
+     <svg viewBox="0 0 64 64"><rect x="12" y="6" width="34" height="44" rx="5" fill="var(--onbg)" stroke="var(--blue)" stroke-width="2.5"/><path d="M20 20 h18 M20 27 h18 M20 34 h11" stroke="var(--blue2)" stroke-width="2.5" stroke-linecap="round"/><circle cx="46" cy="46" r="13" fill="var(--blue)"/><path d="M46 52 V40 M40.5 45 L46 39.5 L51.5 45" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+     <b>Drop the node’s reading file here</b>
+     <p>No gateway yet? Use the .json file from the monitoring node. One reading, a list of readings, or one per line. A new machine appears as a new node in the tree.</p>
+     <label class="pick">Choose file<input type="file" id="file" accept=".json,.txt,.log,application/json"></label>
+    </div>
+    <div id="fmsg" aria-live="polite"></div>
+   </div>
+   <div class="path">
+    <h3 style="margin-bottom:6px">How the node connects</h3>
+    <div class="ps now"><i>1</i><div><b>Demo: load a file</b><span>The perfboard node saves its readings as a file. Drop it here to see the machine’s state and readings.</span></div></div>
+    <div class="ps"><i>2</i><div><b>Pilot: send over Wi-Fi</b><span>At HiQ, the node sends a reading every 5 seconds to a small hub on the shop floor.</span></div></div>
+    <div class="ps"><i>3</i><div><b>Live: updates by itself</b><span>The hub passes readings to this screen, so the dials and status update on their own with no files.</span></div></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap">
+  <h2>How to read it</h2>
+  <div class="read">
+   <div><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="20" fill="var(--blue)"/><circle cx="20" cy="19" r="4" fill="#fff" opacity=".8"/></svg><span><b>The lamp</b>Lit blue means the machine is on. Grey means it is off.</span></div>
+   <div><svg viewBox="0 0 52 52"><rect x="4" y="12" width="44" height="28" rx="8" fill="var(--onbg)"/><text x="26" y="32" text-anchor="middle" font-family="Red Hat Display,sans-serif" font-weight="900" font-size="15" fill="var(--blue)">3.4 A</text></svg><span><b>The number</b>How much current, in amps, flows into the machine right now. Near zero means nothing is running.</span></div>
+   <div><svg viewBox="0 0 52 52"><rect x="4" y="22" width="44" height="8" rx="4" fill="var(--offbg)"/><rect x="4" y="22" width="32" height="8" rx="4" fill="var(--blue2)"/><rect x="17" y="16" width="3" height="20" rx="1.5" fill="var(--rust)"/></svg><span><b>The bar</b>The red mark is the “on” level for that machine. Current above it means the machine is on.</span></div>
+  </div>
+  <p class="note">A short surge at switch-on is ignored; the lamp changes once the new reading holds steady. “On” levels shown are examples and will be set for each machine during the pilot.</p>
+ </div>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let seed=3;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const H=30;
+const M=[
+ {id:'AOI-01',name:'AOI 1',kind:'Optical inspection · 1 phase',ph:1,run:3.4,on:true},
+ {id:'AOI-02',name:'AOI 2',kind:'Optical inspection · 1 phase',ph:1,run:3.1,on:false},
+ {id:'SMT-L1',name:'SMT line 1',kind:'Pick-and-place, reflow · 3 phase',ph:3,run:16,on:true},
+ {id:'WAVE-01',name:'Wave solder',kind:'Soldering · 3 phase',ph:3,run:14,on:true},
+ {id:'AGE-01',name:'Ageing chamber',kind:'Burn-in oven · 3 phase',ph:3,run:11,on:false},
+ {id:'ETCH-01',name:'Etching line',kind:'Etch and clean · 3 phase',ph:3,run:19,on:true}
+].map(m=>({...m,thr:+(m.run*.35).toFixed(1),amp:m.on?m.run:0,shown:m.on,surge:0,hold:0,sim:true,phases:[],e:[0,0,0],time:null,hist:[],conn:true,vdip:0}));
+M[3].conn=false;M[2].dipEvery=true;M[2].vdip=1;
+let sel=0;
+const fmt=(v,d)=>v==null||isNaN(v)?'–':(+v).toFixed(d);
+const nowStr=()=>new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function simPhases(m){
+ const out=[];
+ for(let p=0;p<m.ph;p++){
+  const i=m.amp*(1+[0,.04,-.05][p])*(1+(rnd()-.5)*.04);
+  const v=(m.vdip>0?199:230)+(rnd()-.5)*6,pf=m.amp<m.thr?0.35+rnd()*.1:0.88+rnd()*.06,w=v*i*pf;
+  m.e[p]+=w*5/3.6e6;
+  out.push({v,i,p:w,pf,f:50+(rnd()-.5)*.1,e:m.e[p],lost:false});
+ }
+ while(out.length<3)out.push({unused:true,lost:false,i:0});
+ return out;
+}
+const scaleMax=m=>Math.max(m.run*1.3,m.amp*1.05,m.thr*1.6,1);
+function spark(m){
+ if(m.hist.length<2)return '';
+ const mx=scaleMax(m),n=H-1,pts=m.hist.map((v,i)=>[(i+H-m.hist.length)/n*100,40-Math.min(v,mx)/mx*36]);
+ const d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join('');
+ const col=m.shown?'var(--blue)':'var(--off)';
+ return `<svg class="spark" viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><path d="${d}L${pts[pts.length-1][0].toFixed(1)} 44L${pts[0][0].toFixed(1)} 44Z" fill="${col}" opacity=".12"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function dial(m){
+ const mx=scaleMax(m),cx=120,cy=125,r=95;
+ const pt=(f,rr)=>{const a=Math.PI*(1-f);return [cx+rr*Math.cos(a),cy-rr*Math.sin(a)]};
+ const arc=(f0,f1,rr)=>{const a=pt(f0,rr),b=pt(f1,rr);return `M${a[0].toFixed(1)} ${a[1].toFixed(1)}A${rr} ${rr} 0 0 1 ${b[0].toFixed(1)} ${b[1].toFixed(1)}`};
+ const f=Math.min(1,m.amp/mx),ft=m.thr/mx,t1=pt(ft,r-16),t2=pt(ft,r+14),n=pt(f,r-28);
+ const col=m.shown?'var(--blue)':'var(--off)';
+ return `<path d="${arc(0,1,r)}" fill="none" stroke="var(--offbg)" stroke-width="18" stroke-linecap="round"/>`+
+  (f>0.005?`<path d="${arc(0,Math.max(f,0.006),r)}" fill="none" stroke="${col}" stroke-width="18" stroke-linecap="round"/>`:'')+
+  `<line x1="${t1[0]}" y1="${t1[1]}" x2="${t2[0]}" y2="${t2[1]}" stroke="var(--rust)" stroke-width="4" stroke-linecap="round"/>`+
+  
+  `<text x="${cx}" y="${cy-8}" text-anchor="middle" font-family="Red Hat Display,sans-serif" font-weight="900" font-size="34" fill="var(--ink)">${fmt(m.amp,1)} A</text>`+
+  `<text x="${cx-r}" y="${cy+20}" text-anchor="middle" font-size="12" fill="var(--mute)">0</text><text x="${cx+r}" y="${cy+20}" text-anchor="middle" font-size="12" fill="var(--mute)">${fmt(mx,0)} A</text>`;
+}
+
+function statusOf(m){
+ if(m.conn===false)return 'ERR';
+ const live=m.phases.filter(x=>!x.lost&&!x.unused);
+ const lost=m.phases.some(x=>x.lost);
+ const vbad=live.some(x=>x.v!=null&&(x.v<207||x.v>253)&&m.amp>0.2);
+ const ibad=m.amp>m.run*1.35&&!m.surge;
+ if(lost||vbad||ibad)return 'WARN';
+ return m.shown?'OK':'OFF';
+}
+const sLbl={OK:'Running',WARN:'Abnormal',ERR:'Connection error',OFF:'Off'};
+function whyOf(m,st){
+ if(st=='ERR')return 'Node not responding'+(m.time?' since '+m.time:'');
+ if(st=='WARN'){if(m.phases.some(x=>x.lost))return 'A phase has no supply';const lv=m.phases.find(x=>!x.lost&&x.v!=null&&(x.v<207||x.v>253));if(lv)return 'Voltage out of range: '+fmt(lv.v,0)+' V';return 'Current higher than normal'}
+ if(st=='OK')return 'Current and voltage normal';
+ return 'No current flowing';
+}
+function meter(m,st){
+ const cx=110,cy=110,col={OK:'var(--ok)',WARN:'var(--warn)',ERR:'var(--err)',OFF:'var(--off)'}[st];
+ const three=m.phases.length>1,R=three?[88,74,60]:[84],sw=three?10:16;
+ const P=(a,r)=>[cx+r*Math.sin(a*Math.PI/180),cy-r*Math.cos(a*Math.PI/180)];
+ const arc=(a0,a1,f,r)=>{const p=P(a0,r),q=P(a1,r);return `M${p[0].toFixed(1)} ${p[1].toFixed(1)}A${r} ${r} 0 0 ${f} ${q[0].toFixed(1)} ${q[1].toFixed(1)}`};
+ const mx=scaleMax(m),dim=st=='ERR'?' opacity=".45"':'';
+ let g='';
+ m.phases.slice(0,R.length).forEach((x,p)=>{const r=R[p];
+  g+=`<path d="${arc(195,345,1,r)}" fill="none" stroke="var(--offbg)" stroke-width="${sw}" stroke-linecap="round"/><path d="${arc(165,15,0,r)}" fill="none" stroke="var(--offbg)" stroke-width="${sw}" stroke-linecap="round"/>`;
+  if(!x.lost&&!x.unused){const fi=Math.min(1,(x.i||0)/mx),fv=Math.min(1,(x.v||0)/300);
+   if(fi>0.01)g+=`<path d="${arc(195,195+150*fi,1,r)}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-linecap="round"${dim}/>`;
+   if(fv>0.01)g+=`<path d="${arc(165,165-150*fv,0,r)}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-linecap="round"${dim}/>`;}
+  if(three){const t=P(180,r);g+=`<text x="${t[0].toFixed(1)}" y="${(t[1]+4).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="${x.lost?'var(--err)':x.unused?'var(--off)':'var(--mute)'}">L${p+1}</text>`}
+ });
+ const tk=(a,r1,r2)=>{const a1=P(a,r1),a2=P(a,r2);return `<line x1="${a1[0].toFixed(1)}" y1="${a1[1].toFixed(1)}" x2="${a2[0].toFixed(1)}" y2="${a2[1].toFixed(1)}" stroke="var(--ink)" stroke-width="2.5" stroke-linecap="round"/>`};
+ const rin=R[R.length-1]-sw/2-4,rout=R[0]+sw/2+4;
+ g+=tk(195+150*Math.min(1,m.thr/mx),rin,rout)+tk(165-150*(230/300),rin,rout);
+ const live=m.phases.filter(x=>!x.lost&&!x.unused&&x.v!=null),v=live.length?live.reduce((a,x)=>a+x.v,0)/live.length:0;
+ const ci=R[R.length-1]-sw/2-2,fs=three?17:22;
+ return `<svg viewBox="0 0 220 220" role="img" aria-label="${esc(m.name)}: ${fmt(m.amp,1)} amps, ${fmt(v,0)} volts, ${sLbl[st]}">
+  <circle cx="${cx}" cy="${cy}" r="${ci}" fill="var(--bg)"/>${g}
+  <text x="${cx}" y="${cy-(three?16:24)}" text-anchor="middle" font-size="${three?9:11}" font-weight="700" fill="var(--mute)">${three?'MAX A · AVG V':'AMPS · VOLTS'}</text>
+  <text x="${cx-(three?22:30)}" y="${cy+5}" text-anchor="middle" font-family="Red Hat Display,sans-serif" font-weight="900" font-size="${fs}" fill="var(--ink)">${fmt(m.amp,1)}</text>
+  <text x="${cx+(three?22:30)}" y="${cy+5}" text-anchor="middle" font-family="Red Hat Display,sans-serif" font-weight="900" font-size="${fs}" fill="var(--ink)">${fmt(v,0)}</text>
+  <line x1="${cx}" y1="${cy-10}" x2="${cx}" y2="${cy+10}" stroke="var(--line)" stroke-width="2"/>
+  <text x="${cx-(three?22:30)}" y="${cy+20}" text-anchor="middle" font-size="11" fill="var(--mute)">A</text>
+  <text x="${cx+(three?22:30)}" y="${cy+20}" text-anchor="middle" font-size="11" fill="var(--mute)">V</text>
+  <text x="${cx-84}" y="${cy+102}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--mute)">Current</text>
+  <text x="${cx+84}" y="${cy+102}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--mute)">Voltage</text>
+ </svg>`;
+}
+const IC={
+ root:'<svg viewBox="0 0 20 20"><path d="M2 17V9l5 3V9l5 3V5h6v12z" fill="#8ec0ff"/></svg>',
+ node:'<svg viewBox="0 0 20 20"><rect x="4" y="2" width="12" height="16" rx="3" fill="none" stroke="#8ec0ff" stroke-width="1.8"/><path d="M7 9q3-3 6 0M8.5 11q1.5-1.4 3 0" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>',
+ clamp:'<svg viewBox="0 0 20 20"><path d="M0 10h20" stroke="#fff" stroke-width="2"/><circle cx="10" cy="10" r="5.5" fill="none" stroke="#e08a72" stroke-width="3"/></svg>',
+ mach:'<svg viewBox="0 0 20 20"><rect x="2" y="4" width="16" height="11" rx="2" fill="none" stroke="#8ec0ff" stroke-width="1.8"/><rect x="5" y="7" width="7" height="4" rx="1" fill="#8ec0ff"/><path d="M10 15v3" stroke="#fff" stroke-width="2"/></svg>'};
+let rootOpen=true;
+const open=new Set([0,1,2,3]);
+function renderApp(){
+ $('tree').innerHTML=`<li class="root ${rootOpen?'open':''}"><button class="tw" data-root="1" aria-expanded="${rootOpen}"><span class="chev"></span>${IC.root}<b>HiQ shop floor</b><span class="k">${M.length} nodes</span></button><ul>`+M.map((m,k)=>{const st=statusOf(m),n=k+1,o=open.has(k);
+  return `<li class="${o?'open':''}"><button class="tw ${k==sel?'cur':''}" data-k="${k}" aria-expanded="${o}"><span class="chev"></span>${IC.node}<b>Node ${n}</b><span class="k">${m.ph>1?'3 phase':'1 phase supply'}</span></button><ul><li class="open"><div class="tw leaf">${IC.clamp}Clamp sensor ${n}</div><ul>${m.phases.length>1?m.phases.map((x,p)=>`<li><div class="tw leaf ph"><span class="pl">L${p+1}</span>${x.unused?'<span class="k" style="margin-left:0">not used</span>':x.lost?'<span class="k" style="color:#f58a7d;margin-left:0">no supply</span>':`<span class="k" style="margin-left:0">${fmt(x.i,1)} A</span>`}</div></li>`).join(''):''}<li><div class="tw leaf">${IC.mach}<span style="overflow:hidden;text-overflow:ellipsis">${esc(m.name)}</span><span class="dot s-${st}" title="${sLbl[st]}"></span></div></li></ul></li></ul></li>`}).join('')+'</ul></li>';
+ $('meters').innerHTML=M.slice(0,liveOn?M.length:4).map((m,k)=>{const st=statusOf(m);
+  return `<button class="mt ${k==sel?'cur':''}" data-k="${k}"><div class="mth"><b>${esc(m.name)}</b><small>${m.src==='live'&&m.node?esc(m.node):'Node '+(k+1)+' · Clamp '+(k+1)}</small></div>${meter(m,st)}${m.phases.length>=1?`<div class="phs">${m.phases.map((x,p)=>`<span class="${x.lost?'lostp':x.unused?'unusedp':''}"><b>L${p+1}</b>${x.unused?'not used':x.lost?'no supply':fmt(x.i,1)+' A · '+fmt(x.v,0)+' V'}</span>`).join('')}</div>`:''}<span class="chip c-${st}">${sLbl[st]}</span><div class="why">${esc(whyOf(m,st))}</div></button>`}).join('');
+}
+$('tree').onclick=e=>{if(e.target.closest('[data-root]')){rootOpen=!rootOpen;render();return}const b=e.target.closest('.tw[data-k]');if(!b)return;const k=+b.dataset.k;if(open.has(k)&&sel==k)open.delete(k);else open.add(k);sel=k;render()};
+$('meters').onclick=e=>{const b=e.target.closest('.mt');if(!b)return;sel=+b.dataset.k;render();$('readings').scrollIntoView({behavior:'smooth',block:'center'})};
+$('login').onsubmit=e=>{
+ e.preventDefault();
+ const em=$('email').value.trim(),pw=$('pw');
+ if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)){$('lerr').textContent='Enter a valid email address.';return}
+ if(!pw.value){$('lerr').textContent='Enter your password.';return}
+ pw.value='';
+ const box=$('acct'),form=$('login');form.hidden=true;
+ const who=document.createElement('div');who.className='who';
+ const av=document.createElement('i');av.textContent=em[0].toUpperCase();
+ const t=document.createElement('span');t.textContent='Signed in as '+em;
+ const out=document.createElement('button');out.type='button';out.textContent='Log out';
+ out.onclick=()=>{who.remove();form.hidden=false;$('email').value='';$('lerr').textContent=''};
+ who.append(av,t,out);box.append(who);
+};
+function render(){
+ renderApp();
+ const c={OK:0,WARN:0,ERR:0,OFF:0};M.forEach(m=>c[statusOf(m)]++);$('nAll').textContent=M.length;$('nOk').textContent=c.OK;$('nWarn').textContent=c.WARN;$('nErr').textContent=c.ERR;$('nOff').textContent=c.OFF;
+ const m=M[sel],P=m.phases;
+ $('dial').innerHTML=dial(m);
+ const ds=$('dState');ds.textContent=m.shown?'Machine is ON':'Machine is OFF';ds.style.color=m.shown?'var(--blue)':'var(--mute)';
+ $('dHint').textContent='Red mark: on above '+m.thr+' A';
+ $('rName').textContent=m.name;
+ $('rSub').textContent=(m.conn===false?'Node not responding':m.sim?'Simulated live':m.src==='live'?'Live from gateway':'From node file')+(m.node?' · node '+m.node:'')+(m.time?' · last reading '+m.time:'');
+ $('toggle').hidden=!m.sim||m.conn===false;$('conn').hidden=!m.sim;$('conn').textContent=m.conn===false?'Reconnect node (demo)':'Disconnect node (demo)';$('toggle').textContent=m.on?'Switch off (demo)':'Switch on (demo)';
+ const live=P.filter(x=>!x.lost&&!x.unused),tp=live.reduce((a,x)=>a+(x.p||0),0),te=P.reduce((a,x)=>a+(x.e||0),0);
+ const vAvg=live.length?live.reduce((a,x)=>a+(x.v||0),0)/live.length:null;
+ $('big').innerHTML=[['Current',fmt(m.amp,2)+' A'],['Power',fmt(tp/1000,2)+' kW'],['Energy used',fmt(te,3)+' kWh']].map(a=>`<div>${a[0]}<b>${a[1]}</b></div>`).join('');
+ const names=['L1','L2','L3'];
+ $('tbl').innerHTML='<thead><tr><th>Phase</th><th>Voltage</th><th>Current</th><th>Power</th><th>Power factor</th><th>Frequency</th><th>Energy</th></tr></thead><tbody>'+
+  P.map((x,p)=>x.unused?`<tr><td>${names[p]}</td><td colspan="6" style="text-align:left;color:var(--mute)">Not used: this machine runs on a single-phase supply</td></tr>`:x.lost?`<tr><td>${names[p]}</td><td class="lost" colspan="6" style="text-align:left">No supply on this phase: check the fuse or cable</td></tr>`:`<tr><td>${names[p]}</td><td>${fmt(x.v,1)} V</td><td>${fmt(x.i,2)} A</td><td>${fmt(x.p,0)} W</td><td>${fmt(x.pf,2)}</td><td>${fmt(x.f,1)} Hz</td><td>${fmt(x.e,3)} kWh</td></tr>`).join('')+
+  (P.length>1?`<tr class="tot"><td>Total</td><td>${fmt(vAvg,1)} V avg</td><td></td><td>${fmt(tp,0)} W</td><td></td><td></td><td>${fmt(te,3)} kWh</td></tr>`:'')+'</tbody>';
+}
+function step(){
+ M.forEach(m=>{
+  if(!m.sim||m.conn===false)return;
+  if(m.dipEvery){m.dipT=(m.dipT||0)+1;m.vdip=1}
+  const target=m.on?m.run*(0.94+rnd()*.12):0.02*rnd();
+  if(m.surge>0){m.amp=m.run*2;m.surge--}else m.amp+=(target-m.amp)*0.6;
+  m.phases=simPhases(m);m.time=nowStr();m.hist.push(m.amp);if(m.hist.length>H)m.hist.shift();
+  const want=m.amp>=m.thr;
+  if(want!==m.shown&&!m.surge){if(++m.hold>=2){m.shown=want;m.hold=0}}else m.hold=0;
+ });
+ render();
+}
+$('conn').onclick=()=>{const m=M[sel];m.conn=m.conn===false;render()};
+$('toggle').onclick=()=>{const m=M[sel];m.on=!m.on;if(m.on)m.surge=1;render()};
+
+const pick=(o,keys)=>{for(const k of keys)if(o&&o[k]!=null&&o[k]!=='')return +o[k];return null};
+function toPhase(x){if(!x)return null;return{v:pick(x,['v','voltage','V']),i:pick(x,['i','current','I','amps']),p:pick(x,['p','power','W','active_power']),pf:pick(x,['pf','power_factor','PF']),f:pick(x,['f','frequency','freq','Hz']),e:pick(x,['e','energy','kwh','kWh'])}}
+function parseReadings(text){
+ text=text.trim();let list;
+ try{const j=JSON.parse(text);list=Array.isArray(j)?j:Array.isArray(j.readings)?j.readings:[j]}
+ catch(err){list=text.split(/\r?\n/).filter(l=>l.trim()).map(l=>JSON.parse(l))}
+ return list.filter(o=>o&&typeof o==='object');
+}
+const idOf=o=>String(o.machine_id||o.machine||o.device_id||'Node 1');
+function applyReading(o){
+ const id=idOf(o);
+ let m=M.find(x=>x.id===id||x.name===id);
+ if(!m){m={id,name:id,kind:'Connected monitoring node',ph:1,run:5,thr:0.5,e:[0,0,0],hist:[]};M.push(m)}
+ m.sim=false;m.node=o.device_id?String(o.device_id):'';
+ let P=[];const st=o.phase_status||{};
+ if(o.phases){['L1','L2','L3'].forEach(n=>{const x=o.phases[n];if(x)P.push({...toPhase(x),lost:st[n]==='LOST'});else if(st[n]==='LOST')P.push({lost:true})})}
+ else P=[{...toPhase(o),lost:false}];
+ while(P.length<3)P.push({unused:true,lost:false,i:0});
+ P.forEach(x=>{if(!x.lost&&x.p==null&&x.v!=null&&x.i!=null)x.p=x.v*x.i*(x.pf||1)});
+ m.phases=P;m.ph=P.filter(x=>!x.unused).length;
+ m.amp=Math.max(0,...P.filter(x=>!x.lost&&!x.unused).map(x=>x.i||0));
+ m.run=Math.max(m.run,m.amp);
+ m.hist.push(m.amp);if(m.hist.length>H)m.hist.shift();
+ m.shown=o.run_state?o.run_state!=='OFF':m.amp>=m.thr;
+ const ts=o.ts||o.timestamp||o.time;const dt=ts?new Date(ts):null;
+ m.time=dt&&!isNaN(dt)?dt.toLocaleString([], {dateStyle:'medium',timeStyle:'medium'}):nowStr();
+ return M.indexOf(m);
+}
+function loadFile(f){
+ const out=$('fmsg');const r=new FileReader();
+ r.onload=()=>{
+  try{
+   const list=parseReadings(r.result);if(!list.length)throw new Error('empty');
+   let k=0;list.forEach(o=>{k=applyReading(o)});sel=k;render();
+   const n=new Set(list.map(idOf)).size;
+   out.className='msg ok';out.textContent=`Loaded ${list.length} reading${list.length>1?'s':''} for ${n} machine${n>1?'s':''} from ${f.name}. Showing the latest reading.`;
+   $('readings').scrollIntoView({behavior:'smooth',block:'center'});
+  }catch(err){out.className='msg bad';out.textContent='This file could not be read as node readings. Check that it is the .json file from the monitoring node.'}
+ };
+ r.readAsText(f);
+}
+$('file').onchange=e=>{if(e.target.files[0])loadFile(e.target.files[0]);e.target.value=''};
+const d=$('drop');
+d.ondragover=e=>{e.preventDefault();d.classList.add('over')};
+d.ondragleave=()=>d.classList.remove('over');
+d.ondrop=e=>{e.preventDefault();d.classList.remove('over');const f=e.dataTransfer.files[0];if(f)loadFile(f)};
+
+M.forEach(m=>{for(let i=0;i<H;i++){m.amp=m.on?m.run*(0.94+rnd()*.12):0.02*rnd();m.hist.push(m.amp)}m.phases=simPhases(m);m.time=nowStr()});
+/* ---- live connection to the Mosquitto gateway (MQTT over secure WebSocket) ---- */
+let mq=null,liveOn=false;
+const MQLIB='https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js';
+function setMq(txt,cls){const e=$('mqstat');e.className='mqstat'+(cls==='err'?' err':'');e.innerHTML=`<i class="dot s-${cls==='ok'?'OK':cls==='err'?'ERR':cls==='warn'?'WARN':'OFF'}"></i>`;e.append(document.createTextNode(txt))}
+function loadLib(){return new Promise((res,rej)=>{if(window.mqtt)return res();const sc=document.createElement('script');sc.src=MQLIB;sc.onload=()=>res();sc.onerror=()=>rej(new Error('lib'));document.head.append(sc)})}
+function goLive(){if(liveOn)return;liveOn=true;for(let i=M.length-1;i>=0;i--)if(M[i].sim)M.splice(i,1);sel=0;open.clear();}
+function blank(dev){return{id:dev,name:dev,kind:'Connected monitoring node',ph:1,run:5,thr:0.5,e:[0,0,0],hist:[],phases:[{unused:true,i:0},{unused:true,i:0},{unused:true,i:0}],amp:0,shown:false,sim:false,node:dev,src:'live'}}
+function onMq(topic,buf){
+ const parts=topic.split('/');if(parts.length<3||parts[0]!=='sensors')return;
+ const dev=parts[1],kind=parts[2];let o;
+ try{o=JSON.parse(new TextDecoder().decode(buf))}catch(err){return}
+ if(!o||typeof o!=='object')return;
+ if(kind==='telemetry'){
+  goLive();if(!o.device_id)o.device_id=dev;
+  const k=applyReading(o),m=M[k];m.src='live';m.conn=true;m.seen=Date.now();
+  if(M.length<=4)open.add(k);
+ }else if(kind==='status'){
+  let m=M.find(x=>x.node===dev||x.id===dev);
+  if(!m){if(o.state!=='offline')return;goLive();m=blank(dev);M.push(m)}
+  m.conn=o.state!=='offline';if(!m.conn)m.time=nowStr();
+ }else return;
+ const n=M.filter(x=>x.src==='live').length;
+ setMq(`Live: ${n} node${n===1?'':'s'} reporting`,'ok');
+ render();
+}
+async function connectMq(){
+ const url=$('mqurl').value.trim(),user=$('mquser').value.trim(),pw=$('mqpw').value;
+ if(!/^wss?:\/\//.test(url)){setMq('The gateway address must start with wss://','err');return}
+ if(location.protocol==='https:'&&url.startsWith('ws://')){setMq('This page is on https, so the gateway address must use wss://','err');return}
+ try{localStorage.setItem('gpx-mq',JSON.stringify({url,user}))}catch(err){}
+ setMq('Connecting…','warn');$('mqbtn').disabled=true;
+ try{await loadLib()}catch(err){setMq('Could not load the MQTT library. Check the internet connection.','err');$('mqbtn').disabled=false;return}
+ try{mq=window.mqtt.connect(url,{username:user||undefined,password:pw||undefined,protocolVersion:4,clean:true,reconnectPeriod:5000,connectTimeout:10000,clientId:'dash-'+Math.random().toString(16).slice(2,10)})}
+ catch(err){setMq('That gateway address is not valid.','err');$('mqbtn').disabled=false;return}
+ $('mqpw').value='';$('mqbtn').disabled=false;$('mqbtn').textContent='Disconnect';$('mqbtn').classList.add('on');
+ mq.on('connect',()=>{mq.subscribe(['sensors/+/telemetry','sensors/+/status'],{qos:1},(err)=>{if(err)setMq('Connected, but this account may not read sensors/#. Check the ACL.','err');else setMq('Connected. Waiting for the first reading…','ok')})});
+ mq.on('message',onMq);
+ mq.on('reconnect',()=>setMq('Connection lost. Retrying every 5 seconds…','warn'));
+ mq.on('error',err=>{const t=String(err&&err.message||err);setMq(/auth|Not authorized|Bad user/i.test(t)?'Wrong username or password.':'Could not reach the gateway. Check the address, that this computer trusts the gateway certificate, and that you are on the factory network.','err')});
+}
+function disconnectMq(){if(mq){mq.end(true);mq=null}$('mqbtn').textContent='Connect';$('mqbtn').classList.remove('on');setMq(liveOn?'Disconnected. Showing the last readings.':'Not connected','off')}
+$('mq').onsubmit=e=>{e.preventDefault();if(mq)disconnectMq();else connectMq()};
+try{const sv=JSON.parse(localStorage.getItem('gpx-mq')||'null');if(sv){if(sv.url)$('mqurl').value=sv.url;if(sv.user)$('mquser').value=sv.user}}catch(err){}
+setInterval(()=>{const now=Date.now();let ch=false;M.forEach(m=>{if(m.src==='live'&&m.conn&&m.seen&&now-m.seen>45000){m.conn=false;ch=true}});if(ch)render()},5000);
+
+render();setInterval(step,1500);
+}
+</script>
