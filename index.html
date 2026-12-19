@@ -494,7 +494,10 @@ function applyReading(o){
  if(!m){m={id,name:id,kind:'Connected monitoring node',ph:1,run:5,thr:0.5,e:[0,0,0],hist:[]};M.push(m)}
  m.sim=false;m.node=o.device_id?String(o.device_id):'';
  let P=[];const st=o.phase_status||{};
- if(o.phases){['L1','L2','L3'].forEach(n=>{const x=o.phases[n];if(x)P.push({...toPhase(x),lost:st[n]==='LOST'});else if(st[n]==='LOST')P.push({lost:true})})}
+ // Phases come either inside "phases" (sample file) or as top-level L1/L2/L3 (real node firmware),
+ // and a lost phase is flagged in "phase_status" or in each phase's own "status".
+ const src=o.phases||((o.L1||o.L2||o.L3)?o:null);
+ if(src){['L1','L2','L3'].forEach(n=>{const x=src[n];const lost=st[n]==='LOST'||(!!x&&x.status==='LOST');if(x)P.push({...toPhase(x),lost});else if(lost)P.push({lost:true})})}
  else P=[{...toPhase(o),lost:false}];
  while(P.length<3)P.push({unused:true,lost:false,i:0});
  P.forEach(x=>{if(!x.lost&&x.p==null&&x.v!=null&&x.i!=null)x.p=x.v*x.i*(x.pf||1)});
